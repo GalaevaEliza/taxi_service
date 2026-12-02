@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Такси</title>
+<style>
+body{font-family:Arial;max-width:600px;margin:40px auto;padding:20px}
+input,button{margin:5px;padding:8px}
+.card{border:1px solid #ccc;padding:10px;margin:10px 0;border-radius:5px}
+.hidden{display:none}
+</style></head>
+<body>
+
+<div id="auth">
+  <h2>Вход / Регистрация</h2>
+  <input id="username" placeholder="Логин"><br>
+  <input id="password" type="password" placeholder="Пароль"><br>
+  <select id="role"><option value="passenger">Пассажир</option><option value="driver">Водитель</option></select><br>
+  <button onclick="doLogin()">Войти</button>
+  <button onclick="doRegister()">Регистрация</button>
+  <p id="err" style="color:red"></p>
+</div>
+
+<div id="passenger" class="hidden">
+  <h2>Пассажир</h2>
+  <input id="from" placeholder="Откуда"><br>
+  <input id="to" placeholder="Куда"><br>
+  <input id="price" type="number" placeholder="Цена"><br>
+  <button onclick="createOrder()">Создать заказ</button>
+  <h3>Мои заказы</h3>
+  <div id="myOrders"></div>
+</div>
+
+<div id="driver" class="hidden">
+  <h2>Водитель</h2>
+  <h3>Новые заказы</h3>
+  <div id="newOrders"></div>
+  <h3>Мои заказы</h3>
+  <div id="myDriverOrders"></div>
+</div>
+
+<script>
+let token = localStorage.getItem('token');
+let role = localStorage.getItem('role');
+if(token) showApp();
+
+async function api(url, method='GET', body=null){
+  let opts = {method, headers:{'Authorization':'Bearer '+token}};
+  if(body) opts.body = JSON.stringify(body);
+  let r = await fetch(url, opts);
+  if(r.status === 401){localStorage.clear(); location.reload(); return null;}
+  return r.json();
+}
+
+async function doLogin(){
+  let r = await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({username:username.value,password:password.value})});
+  if(r.ok){let d=await r.json(); token=d.access_token;
+    let p=JSON.parse(atob(token.split('.')[1])); role=p.role;
+    localStorage.setItem('token',token); localStorage.setItem('role',role); showApp();}
+  else err.textContent='Ошибка входа';
+}
+
+async function doRegister(){
+  let r = await fetch('/register',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({username:username.value,password:password.value,role:role.value})});
+  if(r.ok) err.textContent='Зарегистрирован! Теперь войдите';
+  else err.textContent='Ошибка';
+}
+
+function showApp(){
+  auth.classList.add('hidden');
+  if(role==='passenger'){passenger.classList.remove('hidden'); loadMyOrders(); connectSSE();}
+  else{driver.classList.remove('hidden'); loadNewOrders(); loadMyDriverOrders(); connectSSE();}
+}
+
+async function createOrder(){
+  await api('/orders','POST',{from_addr:from.value,to_addr:to.value,price:+price.value});
+  loadMyOrders();
+}
+
+async function loadMyOrders(){
+  let orders = await api('/orders/my');
+  myOrders.innerHTML = orders.map(o=>`<div class="card">
+    <b>#${o.id}</b> ${o.from} → ${o.to} (${o.price}р) — ${o.status}
+    ${o.offers.map(f=>`<br>Отклик: ${f.price}р, ${f.arrival_time}мин 
+      <button onclick="choose(${o.id},${f.id})">Выбрать</button>`).join('')}
+    ${o.status==='new'?`<button onclick="cancelOrder(${o.id})">Отменить</button>`:''}
+  </div>`).join('');
+}
+
+async function choose(oid, fid){
+  await api(`/orders/${oid}/choose`,'POST',{offer_id:fid});
+  loadMyOrders();
+}
+
+async function cancelOrder(oid){
+  await api(`/orders/${oid}/cancel`,'POST');
+  loadMyOrders();
+}
+
+async function loadNewOrders(){
+  let orders = await api('/orders/new');
+  newOrders.innerHTML = orders.map(o=>`<div class="card">
+    <b>#${o.id}</b> ${o.from} → ${o.to} (${o.price}р)
+    <input id="p${o.id}" type="number" placeholder="Цена" style="width:80px">
+    <input id="t${o.id}" placeholder="Мин" style="width:60px">
+    <button onclick="offer(${o.id})">Откликнуться</button>
+  </div>`).join('');
+}
+
+async function offer(oid){
+  await api(`/orders/${oid}/offers`,'POST',{price:+document.getElementById('p'+oid).value,
+    arrival_time:document.getElementById('t'+oid).value});
+  loadNewOrders();
+}
+
+async function loadMyDriverOrders(){
+  let orders = await api('/orders/my');
+  myDriverOrders.innerHTML = orders.map(o=>`<div class="card">
+    <b>#${o.id}</b> ${o.from} → ${o.to} — ${o.status}
+    ${o.status==='taken'?`<button onclick="completeOrder(${o.id})">Завершить</button>`:''}
+  </div>`).join('');
+}
+
+async function completeOrder(oid){
+  await api(`/orders/${oid}/complete`,'POST');
+  loadMyDriverOrders(); loadNewOrders();
+}
+
+function connectSSE(){
+  let es = new EventSource('/sse?token='+token);
+  es.onmessage = e=>{
+    if(role==='passenger') loadMyOrders();
+    else{loadNewOrders(); loadMyDriverOrders();}
+  };
+}
+</script>
+</body>
+</html>
